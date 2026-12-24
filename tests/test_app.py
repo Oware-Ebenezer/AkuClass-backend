@@ -4,12 +4,11 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy import URL
-from sqlalchemy.orm import Session
 
 from app.core.config import Settings
-from app.core.database import get_db, make_engine
+from app.core.database import make_engine
 from app.main import create_app
-from tests.conftest import WEB
+from tests.conftest import KEY, WEB
 
 
 def preflight(client, origin):
@@ -43,15 +42,17 @@ def test_only_the_web_app_may_call_from_a_browser(client):
 @pytest.mark.parametrize("origin", ["*", "https://*.example.com", "https://app.example.com/", "app.example.com"])
 def test_inexact_web_addresses_are_refused(origin):
     with pytest.raises(ValidationError):
-        Settings(_env_file=None, db_password="hidden-value", web_origins=origin)
+        Settings(_env_file=None, jwt_secret=KEY, db_password="hidden-value", web_origins=origin)
 
 
 def test_password_stays_out_of_messages():
-    settings = Settings(_env_file=None, db_password="p@ss:w/rd%")
+    settings = Settings(_env_file=None, jwt_secret=KEY, db_password="p@ss:w/rd%")
     assert settings.database_url.password == "p@ss:w/rd%"
     assert "p@ss" not in f"{settings!r} {settings.database_url}"
     with pytest.raises(ValidationError) as e:
-        Settings(_env_file=None, db_password="p@ss:w/rd%", db_port="p@ss-in-the-wrong-place")
+        Settings(
+            _env_file=None, jwt_secret="p@ss-too-short", db_password="p@ss:w/rd%", db_port="p@ss-in-the-wrong-place"
+        )
     assert "p@ss" not in str(e.value)
 
 
@@ -63,13 +64,8 @@ def test_documentation_is_for_development_only(client, settings):
 
 
 def test_health_reports_a_missing_database(app, client):
-    nowhere = make_engine(URL.create("postgresql+psycopg", host="127.0.0.1", port=1, username="x", database="x"))
-
-    def broken_db():
-        with Session(nowhere) as session:
-            yield session
-
-    app.dependency_overrides[get_db] = broken_db
+    url = URL.create("postgresql+psycopg", host="127.0.0.1", port=1, username="x", database="x")
+    app.state.engine = make_engine(url)
     answer = client.get("/api/v1/health")
     assert (answer.status_code, answer.json()["error"]["code"]) == (503, "DATABASE_UNAVAILABLE")
     assert "127.0.0.1" not in answer.text

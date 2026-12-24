@@ -8,11 +8,11 @@ import sys
 import psycopg
 from psycopg import sql
 
-from app.core.config import get_settings
+from app.core.config import Settings
 
 
 def main() -> None:
-    s = get_settings()
+    s = Settings()
     try:
         connection = psycopg.connect(
             host=s.db_host,

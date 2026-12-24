@@ -5,10 +5,11 @@ import logging
 from fastapi import APIRouter, FastAPI
 from starlette.middleware.cors import CORSMiddleware
 
-from app.core.config import Settings, get_settings
+from app.core.config import Settings
+from app.core.database import make_engine
 from app.core.errors import install_error_handlers
 from app.core.middleware import RequestReference, UnexpectedErrors
-from app.routes import health
+from app.routes import auth, calendar, classes, health, platform, school_admins, schools, students, teachers
 from app.schemas.common import ErrorResponse
 
 
@@ -24,7 +25,7 @@ def configure_logging() -> None:
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
-    settings = settings or get_settings()
+    settings = settings or Settings()
     configure_logging()
     docs = settings.environment == "development"
     app = FastAPI(
@@ -33,6 +34,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         redoc_url=None,
         openapi_url="/openapi.json" if docs else None,
     )
+    app.state.settings = settings
+    app.state.engine = make_engine(settings.database_url)  # connects at the first request
     install_error_handlers(app)
 
     # The last one added is the outermost.
@@ -50,5 +53,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Shows our own error envelope in the documentation instead of FastAPI's.
     api = APIRouter(prefix="/api/v1", responses={422: {"model": ErrorResponse}})
     api.include_router(health.router)
+    for module in (auth, schools, school_admins, platform, calendar, classes, students, teachers):
+        api.include_router(module.router)
     app.include_router(api)
     return app

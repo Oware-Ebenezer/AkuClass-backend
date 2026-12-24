@@ -1,14 +1,11 @@
 """Database engine and the session each request uses."""
 
 from collections.abc import Iterator
-from functools import lru_cache
 from typing import Annotated
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy import URL, Engine, create_engine
 from sqlalchemy.orm import Session
-
-from app.core.config import get_settings
 
 
 def make_engine(url: URL) -> Engine:
@@ -20,14 +17,13 @@ def make_engine(url: URL) -> Engine:
     )
 
 
-@lru_cache
-def get_engine() -> Engine:
-    return make_engine(get_settings().database_url)
+def open_session(engine: Engine) -> Session:
+    return Session(engine, expire_on_commit=False)
 
 
-def get_db() -> Iterator[Session]:
-    """One session per request. Services commit; anything not committed is undone when the session closes."""
-    with Session(get_engine()) as session:
+def get_db(request: Request) -> Iterator[Session]:
+    """One session per request. Controllers commit; anything not committed is undone when the session closes."""
+    with open_session(request.app.state.engine) as session:
         yield session
 
 
