@@ -1,10 +1,10 @@
 """Settings, read from the environment or from .env."""
 
-from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
-from pydantic import SecretStr, field_validator
+from fastapi import Depends, Request
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import URL
 
@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     db_name: str = "akuclass"
     db_user: str = "postgres"
     db_password: SecretStr
+    # Signs access tokens. Anyone who has it can act as any user. Changing it only makes the web app refresh.
+    jwt_secret: Annotated[SecretStr, Field(min_length=32)]
     web_origins: str = "http://localhost:5173"
 
     @field_validator("web_origins")
@@ -47,6 +49,8 @@ class Settings(BaseSettings):
         )
 
 
-@lru_cache
-def get_settings() -> Settings:
-    return Settings()
+def get_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+CurrentSettings = Annotated[Settings, Depends(get_settings)]

@@ -1,6 +1,6 @@
 from alembic import context
 
-from app.core.config import get_settings
+from app.core.config import Settings
 from app.core.database import make_engine
 from app.models import Base
 
@@ -14,7 +14,7 @@ def run(**options) -> None:
 
 
 # Tests pass their own database in; the command line uses the one in .env.
-url = context.config.attributes.get("url") or get_settings().database_url
+url = context.config.attributes.get("url") or Settings().database_url
 if context.is_offline_mode():
     run(url=url, literal_binds=True)
 else:

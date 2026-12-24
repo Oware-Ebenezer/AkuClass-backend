@@ -4,10 +4,12 @@ import logging
 import time
 from uuid import uuid4
 
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from app.core.errors import error_response
+from app.models import AuditOutcome
 
 log = logging.getLogger("akuclass")
 
@@ -30,7 +32,10 @@ class RequestReference:
             nonlocal status
             if message["type"] == "http.response.start":
                 status = message["status"]
-                MutableHeaders(scope=message)["X-Request-ID"] = request_id
+                headers = MutableHeaders(scope=message)
+                headers["X-Request-ID"] = request_id
+                # Answers hold tokens and personal data: nothing may stay behind on a shared computer.
+                headers.setdefault("Cache-Control", "no-store")
             await send(message)
 
         try:
@@ -61,6 +66,9 @@ class UnexpectedErrors:
             await self.app(scope, receive, track)
         except Exception:
             log.exception("Unexpected error %s", scope["state"]["request_id"])
+            if trail := scope["state"].get("trail"):
+                engine = scope["app"].state.engine
+                await run_in_threadpool(trail.record_problem, engine, AuditOutcome.FAILED, "INTERNAL_ERROR")
             if started:  # too late to answer differently
                 raise
             answer = error_response(500, "INTERNAL_ERROR", "Something went wrong on our side. Please try again.")
