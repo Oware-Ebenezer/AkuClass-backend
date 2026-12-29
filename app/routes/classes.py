@@ -1,4 +1,4 @@
-"""Contract §10.4 and §10.5, without students and teachers. Only for admins until teachers exist (§7.6, backlog B5)."""
+"""Contract §10.4 and §10.5, without students. A teacher reads their own classes (§7.6)."""
 
 from typing import Annotated, Literal
 from uuid import UUID
@@ -9,7 +9,7 @@ from app.controllers import classes, subjects
 from app.core.audit import CurrentTrail, audited
 from app.core.database import Db
 from app.core.idempotency import SaveOnce
-from app.core.permissions import SchoolAdmin
+from app.core.permissions import OnlyTeacher, SchoolAdmin, SchoolStaff
 from app.schemas.classes import (
     ClassCreate,
     ClassData,
@@ -18,12 +18,15 @@ from app.schemas.classes import (
     ClassSubjectCreate,
     ClassSubjectData,
     ClassSubjectQuery,
+    ClassTeacherUpdate,
     ClassUpdate,
+    MyClass,
     SubjectCreate,
     SubjectDetail,
     SubjectFilter,
     SubjectItem,
     SubjectQuery,
+    SubjectTeacherUpdate,
     SubjectUpdate,
 )
 from app.schemas.common import DataResponse, PageResponse
@@ -41,8 +44,8 @@ class SubjectExport(SubjectFilter):
 
 
 @router.get("/classes", tags=CLASSES)
-def list_classes(admin: SchoolAdmin, db: Db, query: Annotated[ClassQuery, Query()]) -> PageResponse[ClassData]:
-    return classes.index(db, admin, query)
+def list_classes(user: SchoolStaff, db: Db, query: Annotated[ClassQuery, Query()]) -> PageResponse[ClassData]:
+    return classes.index(db, user, query)
 
 
 @router.post(
@@ -63,9 +66,9 @@ def export_classes(admin: SchoolAdmin, db: Db, query: Annotated[ClassExport, Que
 
 @router.get("/classes/{class_id}", tags=CLASSES)
 def show_class(
-    admin: SchoolAdmin, class_id: UUID, db: Db, academic_year_id: UUID | None = None
+    user: SchoolStaff, class_id: UUID, db: Db, academic_year_id: UUID | None = None
 ) -> DataResponse[ClassData]:
-    return classes.show(db, admin, class_id, academic_year_id)
+    return classes.show(db, user, class_id, academic_year_id)
 
 
 @router.patch("/classes/{class_id}", tags=CLASSES, dependencies=[audited("class.update")])
@@ -75,11 +78,23 @@ def update_class(
     return classes.update(db, admin, class_id, body, trail)
 
 
+@router.put("/classes/{class_id}/class-teacher", tags=CLASSES, dependencies=[audited("class.set_teacher")])
+def set_class_teacher(
+    admin: SchoolAdmin, class_id: UUID, body: ClassTeacherUpdate, db: Db, trail: CurrentTrail
+) -> DataResponse[ClassData]:
+    return classes.set_class_teacher(db, admin, class_id, body, trail)
+
+
+@router.get("/me/classes", tags=CLASSES)
+def my_classes(teacher: OnlyTeacher, db: Db) -> DataResponse[list[MyClass]]:
+    return classes.mine(db, teacher)
+
+
 @router.get("/classes/{class_id}/subjects", tags=CLASSES)
 def class_subjects(
-    admin: SchoolAdmin, class_id: UUID, db: Db, query: Annotated[ClassSubjectQuery, Query()]
+    user: SchoolStaff, class_id: UUID, db: Db, query: Annotated[ClassSubjectQuery, Query()]
 ) -> PageResponse[ClassSubjectData]:
-    return classes.subjects(db, admin, class_id, query)
+    return classes.subjects(db, user, class_id, query)
 
 
 @router.post(
@@ -93,6 +108,15 @@ def add_class_subject(
     admin: SchoolAdmin, body: ClassSubjectCreate, db: Db, once: SaveOnce, trail: CurrentTrail
 ) -> Response:
     return classes.add_subject(db, admin, body, once, trail)
+
+
+@router.put(
+    "/class-subjects/{class_subject_id}/teacher", tags=CLASSES, dependencies=[audited("class_subject.set_teacher")]
+)
+def set_subject_teacher(
+    admin: SchoolAdmin, class_subject_id: UUID, body: SubjectTeacherUpdate, db: Db, trail: CurrentTrail
+) -> DataResponse[ClassSubjectData]:
+    return classes.set_subject_teacher(db, admin, class_subject_id, body, trail)
 
 
 @router.get("/subjects", tags=SUBJECTS)

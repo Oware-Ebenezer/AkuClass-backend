@@ -42,7 +42,8 @@ Contract §2.3: routes → controllers → services → repositories → databas
 
 ## Writing an endpoint
 
-- **Who may call it.** Ask for `SuperAdmin`, `SchoolAdmin`, `SchoolStaff` or `SignedIn` (`app/core/permissions.py`). For divisions, use `need_division`, `check_division` (when a form names one), `need_whole_school` and `not_found(..., outside_scope=True)` from the same file.
+- **Who may call it.** Ask for `SuperAdmin`, `SchoolAdmin`, `OnlyTeacher`, `SchoolStaff` or `SignedIn` (`app/core/permissions.py`). For divisions, use `need_division`, `check_division` (when a form names one), `need_whole_school` and `not_found(..., outside_scope=True)` from the same file.
+- **What a teacher may read.** Use `app/services/access.py`: their classes in the active year, and `has_whole_class` for what only the class teacher sees (contract §7.6).
 - **Audit log.** Anything that changes or exports data gets `dependencies=[audited("student.create")]`, and its service calls `trail.success(db)`. Refusals and failures are recorded by themselves. A test fails if a changing route has no `audited`.
 - **Repeated requests.** Every `POST` that is not exempt (contract §3.6) asks for `SaveOnce` and runs its change with `once.run(...)`, which also commits. The answer is stored, so it must not hold a password. For a new account, `finish` adds the temporary password (see `app/controllers/school_admins.py`).
 - **Accounts of other people.** Use `app/services/accounts.py` for the first password, a new password, the status and the email address.

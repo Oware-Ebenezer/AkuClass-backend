@@ -97,7 +97,7 @@ def refused(api, method, path, sent=None):
 
 
 def move_to_next_year(both, db, student, new_class=None, outcome=Outcome.PROMOTED):
-    """What preparing a year (§10.21) will do: ends the old enrollment and starts the next."""
+    """Straight into the database: ends the old enrollment and starts the next, before the year is opened."""
     old = db.query(Enrollment).filter_by(student_id=student["id"], status=EnrollmentStatus.ACTIVE).one()
     old.status, old.end_date, old.outcome = EnrollmentStatus.ENDED, date(2027, 7, 31), outcome
     year = db.query(AcademicYear).filter_by(name=NEXT["name"]).one_or_none()
@@ -105,6 +105,7 @@ def move_to_next_year(both, db, student, new_class=None, outcome=Outcome.PROMOTE
         made = both.post("/academic-years", NEXT)
         year = db.get(AcademicYear, made["id"])
     if new_class:
+        old.next_class_id = new_class["id"]
         db.add(
             Enrollment(
                 student_id=student["id"],
@@ -512,6 +513,7 @@ def test_other_roles(app, both, db, school, year, one_a):
     add_user(db, Role.TEACHER, school, "t@example.com")
     add_user(db, Role.STUDENT, school, "s@example.com", username="akc.s1")
     add_user(db, Role.SUPER_ADMIN, None, "root@example.com")
+    reads = {f"/students/{student['id']}", f"/classes/{one_a['id']}/students"}  # for a teacher, only their own (§7.6)
     for email in ("t@example.com", "s@example.com", "root@example.com"):
         api = Api(app, email)
         for method, path, sent in (
@@ -528,7 +530,8 @@ def test_other_roles(app, both, db, school, year, one_a):
             ("POST", "/teachers", TEACHER),
             ("PATCH", f"/teachers/{teacher['id']}/status", {"status": "INACTIVE"}),
         ):
-            assert api.raw(method, path, sent).status_code == 403, (email, path)
+            expected = 404 if email == "t@example.com" and path in reads and method == "GET" else 403
+            assert api.raw(method, path, sent).status_code == expected, (email, path)
     assert new_client(app).get("/api/v1/students").status_code == 401
 
 

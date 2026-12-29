@@ -81,7 +81,10 @@ class SubjectTeaching(BaseModel):
     teacher: StaffRef | None
 
 
-class ClassTeaching(BaseModel):
-    school_class: Named = Field(serialization_alias="class")
+class Teaching(BaseModel):
     class_teacher: StaffRef | None
     subjects: list[SubjectTeaching]
+
+
+class ClassTeaching(Teaching):
+    school_class: Named = Field(serialization_alias="class")

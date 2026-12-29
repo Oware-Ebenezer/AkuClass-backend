@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.audit import Trail, client_address
 from app.core.config import Settings
-from app.core.permissions import Identity, managed_divisions
+from app.core.permissions import Identity
 from app.core.security import ACCESS_TOKEN_LIFETIME
 from app.models import PeriodStatus, Role, User
 from app.repositories import calendar, people
@@ -18,7 +18,7 @@ from app.schemas.auth import (
     TokenData,
 )
 from app.schemas.common import DataResponse, Named
-from app.services import auth
+from app.services import access, auth
 
 COOKIE = "akuclass_refresh"
 # Browsers accept a Secure cookie from http://localhost, so development needs no exception.
@@ -54,12 +54,12 @@ def logout(request: Request, db: Session) -> Response:
 
 
 def _context(db: Session, user: User) -> AcademicContext | None:
-    """§6.5. A teacher's own terms come with their classes (backlog B5)."""
+    """§6.5. With the active term of each division the user manages, teaches in or learns in."""
     if user.role == Role.SUPER_ADMIN:
         return None
     year = calendar.active(db, user.school_id)
     mine = [t for t in year.terms if t.status == PeriodStatus.ACTIVE] if year else []
-    divisions = managed_divisions(user)
+    divisions = access.readable_divisions(db, user)
     if user.role == Role.STUDENT and year and (student := people.student_of(db, user.id)):
         here = people.latest(db, [student.id], year).values()
         divisions = {e.school_class.division for e in here}

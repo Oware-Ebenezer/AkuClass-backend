@@ -1,4 +1,4 @@
-"""Contract §10.2, the class rolls and the enrollments of §10.4. For admins only until teachers have classes."""
+"""Contract §10.2, the class rolls and the enrollments of §10.4. A teacher reads only their classes (§7.6)."""
 
 from typing import Annotated, Literal
 from uuid import UUID
@@ -9,13 +9,15 @@ from app.controllers import students
 from app.core.audit import CurrentTrail, audited
 from app.core.database import Db
 from app.core.idempotency import SaveOnce
-from app.core.permissions import SchoolAdmin
+from app.core.permissions import SchoolAdmin, SchoolStaff
 from app.schemas.accounts import AccountData, AccountStatusUpdate
 from app.schemas.common import DataResponse, PageResponse
 from app.schemas.people import (
     AcademicRecord,
     EnrollmentCreate,
     EnrollmentData,
+    LimitedRosterItem,
+    LimitedStudentDetail,
     RecordQuery,
     RosterItem,
     RosterQuery,
@@ -62,8 +64,8 @@ def export(admin: SchoolAdmin, db: Db, query: Annotated[StudentExport, Query()],
 
 
 @router.get("/students/{student_id}")
-def show(admin: SchoolAdmin, student_id: UUID, db: Db) -> DataResponse[StudentDetail]:
-    return students.show(db, admin, student_id)
+def show(user: SchoolStaff, student_id: UUID, db: Db) -> DataResponse[StudentDetail | LimitedStudentDetail]:
+    return students.show(db, user, student_id)
 
 
 @router.patch("/students/{student_id}", dependencies=[audited("student.update")])
@@ -87,16 +89,16 @@ def reset_password(admin: SchoolAdmin, student_id: UUID, db: Db, trail: CurrentT
 
 @router.get("/students/{student_id}/academic-record")
 def academic_record(
-    admin: SchoolAdmin, student_id: UUID, db: Db, query: Annotated[RecordQuery, Query()]
+    user: SchoolStaff, student_id: UUID, db: Db, query: Annotated[RecordQuery, Query()]
 ) -> DataResponse[AcademicRecord]:
-    return students.academic_record(db, admin, student_id, query.academic_year_id)
+    return students.academic_record(db, user, student_id, query.academic_year_id)
 
 
 @router.get("/classes/{class_id}/students")
 def roster(
-    admin: SchoolAdmin, class_id: UUID, db: Db, query: Annotated[RosterQuery, Query()]
-) -> PageResponse[RosterItem]:
-    return students.roster(db, admin, class_id, query)
+    user: SchoolStaff, class_id: UUID, db: Db, query: Annotated[RosterQuery, Query()]
+) -> PageResponse[RosterItem | LimitedRosterItem]:
+    return students.roster(db, user, class_id, query)
 
 
 @router.post(

@@ -6,11 +6,11 @@ from sqlalchemy.orm import Session
 
 from app.core.audit import Trail
 from app.core.errors import conflict, field_problem, refuse_duplicate
-from app.core.permissions import check_division, managed_divisions, not_found
+from app.core.permissions import check_division, not_found
 from app.models import AcademicYear, ClassSubject, PeriodStatus, RecordStatus, SchoolClass, User
 from app.repositories import calendar, people
 from app.schemas.classes import ClassCreate, ClassSubjectCreate, ClassUpdate
-from app.services import schools, subjects
+from app.services import access, schools, subjects
 from app.services.calendar import get_year
 
 
@@ -18,9 +18,10 @@ def _unique_name(db: Session):
     return refuse_duplicate(db, "uq_classes_name", "name", "This class name is already in use.")
 
 
-def get(db: Session, admin: User, class_id: UUID) -> SchoolClass:
+def get(db: Session, user: User, class_id: UUID) -> SchoolClass:
+    """For an admin of its division, or a teacher of the class. Only admins reach what changes it."""
     found = db.get(SchoolClass, class_id)
-    if found is None or found.school_id != admin.school_id or found.division not in managed_divisions(admin):
+    if found is None or not access.may_read_class(db, user, found):
         raise not_found("Class was not found.", outside_scope=found is not None)
     return found
 
@@ -46,6 +47,8 @@ def update(db: Session, admin: User, class_id: UUID, values: ClassUpdate, trail:
     trail.entity_id = school_class.id
     if values.status == RecordStatus.INACTIVE and people.has_current_students(db, school_class.id):
         raise conflict("This class still has active students, so it cannot be made inactive.")
+    if values.status == RecordStatus.INACTIVE and people.is_next_class(db, school_class.id):
+        raise conflict("Students move into this class next year, so it cannot be made inactive.")
     with _unique_name(db):
         for name, value in values.model_dump(exclude_unset=True).items():
             setattr(school_class, name, value)

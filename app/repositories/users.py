@@ -13,6 +13,12 @@ def by_login(db: Session, login: str) -> User | None:
     return db.scalar(select(User).where(column == login))
 
 
+def lock_all(db: Session, user_ids: Collection[UUID]) -> None:
+    """Like `lock`, always in the same order."""
+    query = select(User).where(User.id.in_(user_ids)).order_by(User.id).with_for_update(of=User, key_share=True)
+    db.scalars(query, execution_options={"populate_existing": True}).all()
+
+
 def lock(db: Session, user_id: UUID) -> User | None:
     """Reads the user again and holds the row until the commit.
 

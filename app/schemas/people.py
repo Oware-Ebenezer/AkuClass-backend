@@ -97,16 +97,21 @@ class StudentQuery(StudentFilter, PageQuery):
     pass
 
 
-class StudentItem(BaseModel):
+class StudentOnRoll(BaseModel):
+    """All that a subject teacher sees of a student (§7.6)."""
+
     id: UUID
     admission_number: str
     display_name: str
-    email: str | None
     photo_url: str | None
     division: Division
     class_id: UUID | None  # null until an admin places the student in the active year (§9.8)
     class_name: str | None
     gender: Gender
+
+
+class StudentItem(StudentOnRoll):
+    email: str | None
     attendance_rate: float | None  # null while no register was taken
     status: UserStatus
 
@@ -133,6 +138,13 @@ class EnrollmentHistoryItem(BaseModel):
     end_date: date | None
     is_current: bool
     outcome: Outcome | None
+
+
+class LimitedStudentDetail(StudentOnRoll):
+    """For a subject teacher (§7.6)."""
+
+    academic_year: str
+    enrollment_history: list[EnrollmentHistoryItem]
 
 
 class StudentDetail(StudentItem):
@@ -169,6 +181,10 @@ class LastYear(BaseModel):
 
 
 class RosterItem(StudentItem):
+    last_year: LastYear | None
+
+
+class LimitedRosterItem(StudentOnRoll):
     last_year: LastYear | None
 
 

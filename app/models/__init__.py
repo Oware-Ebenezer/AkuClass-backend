@@ -6,6 +6,7 @@ from app.models.classes import ClassLevel, ClassSubject, RecordStatus, SchoolCla
 from app.models.people import Enrollment, EnrollmentStatus, Gender, Outcome, Student, Teacher
 from app.models.school import School, SchoolStatus, SchoolType
 from app.models.security import AuditLog, AuditOutcome, IdempotencyKey, RefreshSession, SignInAttempt
+from app.models.teaching import ClassTeacher, TeacherAssignment, TeacherAssignmentStatus, TeachingConfirmation
 from app.models.user import Role, Scope, User, UserStatus
 
 __all__ = [
@@ -19,6 +20,10 @@ __all__ = [
     "Outcome",
     "Student",
     "Teacher",
+    "TeacherAssignment",
+    "TeacherAssignmentStatus",
+    "TeachingConfirmation",
+    "ClassTeacher",
     "PeriodStatus",
     "RecordStatus",
     "SchoolClass",

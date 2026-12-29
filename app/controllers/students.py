@@ -8,8 +8,8 @@ from app.core.audit import Trail
 from app.core.csv_file import csv_response
 from app.core.idempotency import Once
 from app.core.permissions import managed_divisions, not_found
-from app.models import AcademicYear, Division, Enrollment, PeriodStatus, Student, User, UserStatus
-from app.repositories import calendar
+from app.models import AcademicYear, Division, Enrollment, PeriodStatus, Role, Student, User, UserStatus
+from app.repositories import calendar, teaching
 from app.repositories import people as repository
 from app.repositories.paging import one_page
 from app.schemas.accounts import Account, AccountData
@@ -20,6 +20,8 @@ from app.schemas.people import (
     EnrollmentData,
     EnrollmentHistoryItem,
     LastYear,
+    LimitedRosterItem,
+    LimitedStudentDetail,
     RecordClass,
     RecordTerm,
     RosterItem,
@@ -34,7 +36,7 @@ from app.schemas.people import (
     StudentWithAccount,
     TermRecord,
 )
-from app.services import classes, students
+from app.services import access, classes, students
 from app.services.students import Found
 
 
@@ -127,10 +129,11 @@ def export(db: Session, admin: User, query: StudentFilter, trail: Trail) -> Resp
     )
 
 
-def roster(db: Session, admin: User, class_id: UUID, query: RosterQuery) -> PageResponse[RosterItem]:
-    school_class = classes.get(db, admin, class_id)
-    year = classes.year_or_active(db, admin, query.academic_year_id)
-    if year is None:
+def roster(db: Session, user: User, class_id: UUID, query: RosterQuery) -> PageResponse[RosterItem | LimitedRosterItem]:
+    school_class = classes.get(db, user, class_id)
+    year = classes.year_or_active(db, user, query.academic_year_id)
+    # The class is a teacher's in the active year only (§7.6), so they do not read who was in it before.
+    if year is None or (user.role == Role.TEACHER and year.status != PeriodStatus.ACTIVE):
         return PageResponse(data=[], pagination=query.pagination(0))
     rows, total = one_page(db, repository.roster(school_class, year, query), query)
     ids = [s.id for s in rows]
@@ -138,15 +141,45 @@ def roster(db: Session, admin: User, class_id: UUID, query: RosterQuery) -> Page
 
     def last_year(s: Student) -> LastYear | None:
         e = before.get(s.id)
-        return e and LastYear(class_name=e.school_class.name, outcome=e.outcome)
+        return e and LastYear(class_name=e.school_class.name, outcome=e.final_outcome)
 
-    data = [RosterItem(**_item(s, here[s.id], here[s.id]), last_year=last_year(s)) for s in rows]
+    kind = RosterItem if access.has_whole_class(db, user, school_class.id) else LimitedRosterItem
+    data = [kind(**_item(s, here[s.id], here[s.id]), last_year=last_year(s)) for s in rows]
     return PageResponse(data=data, pagination=query.pagination(total))
 
 
+def _history(db: Session, found: Found, here: Enrollment | None) -> list[EnrollmentHistoryItem]:
+    years = found.enrollments
+    teachers = teaching.class_teachers(db, [e.class_id for e in years], [e.academic_year_id for e in years])
+
+    def teacher(e: Enrollment) -> str | None:
+        t = teachers.get((e.class_id, e.academic_year_id))
+        return t and t.user.display_name
+
+    return [
+        EnrollmentHistoryItem(
+            id=e.id,
+            academic_year_id=e.year.id,
+            academic_year=e.year.name,
+            class_name=e.school_class.name,
+            division=e.school_class.division,
+            class_teacher=teacher(e),
+            start_date=e.start_date,
+            end_date=e.end_date,
+            is_current=here is not None and e.id == here.id,
+            outcome=e.final_outcome,
+        )
+        for e in years
+    ]
+
+
+def _here(db: Session, user: User, student_id: UUID) -> Enrollment | None:
+    active = calendar.active(db, user.school_id)
+    return repository.latest(db, [student_id], active).get(student_id) if active else None
+
+
 def _detail(db: Session, admin: User, found: Found) -> StudentDetail:
-    s, active = found.student, calendar.active(db, admin.school_id)
-    here = repository.latest(db, [s.id], active).get(s.id) if active else None
+    s, here = found.student, _here(db, admin, found.student.id)
     own = ("date_of_birth", "admission_date", "phone", "address", "guardian_name", "guardian_relationship")
     own += ("guardian_phone", "guardian_email", "guardian_address")
     return StudentDetail(
@@ -155,26 +188,22 @@ def _detail(db: Session, admin: User, found: Found) -> StudentDetail:
         **{name: getattr(s.user, name) for name in ("first_name", "other_names", "last_name")},
         school_class=here and Named.model_validate(here.school_class),
         academic_year=found.enrollments[0].year.name,
-        enrollment_history=[
-            EnrollmentHistoryItem(
-                id=e.id,
-                academic_year_id=e.year.id,
-                academic_year=e.year.name,
-                class_name=e.school_class.name,
-                division=e.school_class.division,
-                class_teacher=None,  # comes with class teachers (backlog B5)
-                start_date=e.start_date,
-                end_date=e.end_date,
-                is_current=here is not None and e.id == here.id,
-                outcome=e.outcome,
-            )
-            for e in found.enrollments
-        ],
+        enrollment_history=_history(db, found, here),
     )
 
 
-def show(db: Session, admin: User, student_id: UUID) -> DataResponse[StudentDetail]:
-    return DataResponse(data=_detail(db, admin, students.get(db, admin, student_id)))
+def show(db: Session, user: User, student_id: UUID) -> DataResponse[StudentDetail | LimitedStudentDetail]:
+    found = students.get(db, user, student_id)
+    here = _here(db, user, found.student.id)
+    if access.has_whole_class(db, user, here and here.class_id):
+        return DataResponse(data=_detail(db, user, found))
+    return DataResponse(
+        data=LimitedStudentDetail(
+            **_item(found.student, found.latest, here),
+            academic_year=found.enrollments[0].year.name,
+            enrollment_history=_history(db, found, here),
+        )
+    )
 
 
 def academic_record(db: Session, admin: User, student_id: UUID, year_id: UUID) -> DataResponse[AcademicRecord]:
