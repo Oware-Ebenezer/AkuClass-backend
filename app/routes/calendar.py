@@ -9,7 +9,7 @@ from app.controllers import calendar
 from app.core.audit import CurrentTrail, audited
 from app.core.database import Db
 from app.core.idempotency import SaveOnce
-from app.core.permissions import SchoolAdmin
+from app.core.permissions import SchoolAdmin, SchoolStaff
 from app.schemas.calendar import (
     ClassTeaching,
     ClosingCheck,
@@ -29,8 +29,8 @@ OneTerm = DataResponse[TermData]
 
 
 @router.get("/academic-years")
-def index(admin: SchoolAdmin, db: Db, query: Annotated[YearQuery, Query()]) -> DataResponse[list[YearData]]:
-    return calendar.index(db, admin, query.status)
+def index(user: SchoolStaff, db: Db, query: Annotated[YearQuery, Query()]) -> DataResponse[list[YearData]]:
+    return calendar.index(db, user, query.status)
 
 
 @router.post("/academic-years", status_code=201, response_model=Year, dependencies=[audited("academic_year.create")])

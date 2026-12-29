@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from uuid import UUID
 
 from fastapi import Response
@@ -8,14 +8,27 @@ from sqlalchemy.orm import Session
 from app.core.audit import Trail
 from app.core.idempotency import Once
 from app.core.permissions import managed_divisions
-from app.models import AcademicYear, ClassSubject, PeriodStatus, RecordStatus, Term, User
+from app.models import (
+    AcademicYear,
+    ClassSubject,
+    PeriodStatus,
+    RecordStatus,
+    SchoolClass,
+    Teacher,
+    Term,
+    User,
+    UserStatus,
+)
 from app.repositories import calendar as repository
 from app.repositories import classes
+from app.repositories import teaching as repository_teaching
 from app.schemas.calendar import (
     ClassTeaching,
     ClosingCheck,
     DatesUpdate,
+    StaffRef,
     SubjectTeaching,
+    Teaching,
     TermCreate,
     TermData,
     YearCreate,
@@ -23,14 +36,13 @@ from app.schemas.calendar import (
 )
 from app.schemas.classes import ClassFilter
 from app.schemas.common import DataResponse, Named
-from app.services import calendar
+from app.services import access, calendar
 
 
-def _year(admin: User, year: AcademicYear) -> YearData:
-    """With the terms of the divisions the admin manages."""
-    mine = sorted(
-        (t for t in year.terms if t.division in managed_divisions(admin)), key=lambda t: (t.division, t.sequence)
-    )
+def _year(admin: User, year: AcademicYear, divisions: Collection[str] | None = None) -> YearData:
+    """With the terms of the divisions the admin manages, or of those named."""
+    divisions = managed_divisions(admin) if divisions is None else divisions
+    mine = sorted((t for t in year.terms if t.division in divisions), key=lambda t: (t.division, t.sequence))
     return YearData(
         id=year.id,
         name=year.name,
@@ -41,8 +53,9 @@ def _year(admin: User, year: AcademicYear) -> YearData:
     )
 
 
-def index(db: Session, admin: User, status: PeriodStatus | None) -> DataResponse[list[YearData]]:
-    return DataResponse(data=[_year(admin, y) for y in repository.of_school(db, admin.school_id, status)])
+def index(db: Session, user: User, status: PeriodStatus | None) -> DataResponse[list[YearData]]:
+    divisions = access.readable_divisions(db, user)
+    return DataResponse(data=[_year(user, y, divisions) for y in repository.of_school(db, user.school_id, status)])
 
 
 def create_year(db: Session, admin: User, body: YearCreate, once: Once, trail: Trail) -> JSONResponse:
@@ -99,21 +112,30 @@ def closing_check(db: Session, admin: User, term_id: UUID) -> DataResponse[Closi
     return DataResponse(data=ClosingCheck(missing_results=[], not_released=[]))
 
 
+def teaching_in(db: Session, rows: list[SchoolClass], year_id: UUID) -> dict[UUID, Teaching]:
+    """Who teaches each of these classes in the year."""
+    taken: dict[UUID, list[ClassSubject]] = {c.id: [] for c in rows}
+    for item in db.scalars(classes.class_subjects(list(taken), year_id)):
+        taken[item.class_id].append(item)
+    leads = repository_teaching.class_teachers(db, taken, [year_id])
+    teachers = repository_teaching.assignments(db, [s.id for of_class in taken.values() for s in of_class])
+
+    def staff(t: Teacher | None) -> StaffRef | None:
+        return t and StaffRef(id=t.id, display_name=t.user.display_name, active=t.user.status == UserStatus.ACTIVE)
+
+    def subject(s: ClassSubject) -> SubjectTeaching:
+        now = teachers.get(s.id)
+        return SubjectTeaching(subject=Named.model_validate(s.subject), teacher=staff(now and now.teacher))
+
+    return {
+        class_id: Teaching(class_teacher=staff(leads.get((class_id, year_id))), subjects=[subject(s) for s in items])
+        for class_id, items in taken.items()
+    }
+
+
 def teaching(db: Session, admin: User, term_id: UUID) -> DataResponse[list[ClassTeaching]]:
-    """No class or subject has a teacher until teachers exist (backlog B5)."""
     term = calendar.get_term(db, admin, term_id)
     only = ClassFilter(division=term.division, status=RecordStatus.ACTIVE)
     rows = list(db.scalars(classes.classes(admin.school_id, managed_divisions(admin), only)))
-    taken: dict[UUID, list[ClassSubject]] = {c.id: [] for c in rows}
-    for item in db.scalars(classes.class_subjects(list(taken), term.academic_year_id)):
-        taken[item.class_id].append(item)
-    return DataResponse(
-        data=[
-            ClassTeaching(
-                school_class=Named.model_validate(c),
-                class_teacher=None,
-                subjects=[SubjectTeaching(subject=Named.model_validate(s.subject), teacher=None) for s in taken[c.id]],
-            )
-            for c in rows
-        ]
-    )
+    found = teaching_in(db, rows, term.academic_year_id)
+    return DataResponse(data=[ClassTeaching(school_class=Named.model_validate(c), **dict(found[c.id])) for c in rows])

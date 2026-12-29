@@ -20,7 +20,7 @@ from app.core.permissions import (
 from app.models import AcademicYear, PeriodStatus, Term, User
 from app.repositories import calendar, people
 from app.schemas.calendar import DatesUpdate, TermCreate, YearCreate
-from app.services import schools
+from app.services import placement, schools
 
 
 def _day(value: date) -> str:
@@ -118,7 +118,7 @@ def update_year(db: Session, admin: User, year_id: UUID, values: DatesUpdate, tr
 
 
 def open_year(db: Session, admin: User, year_id: UUID, trail: Trail) -> AcademicYear:
-    """What was prepared for the year takes effect here, once preparing it is built (§10.21, backlog B5)."""
+    """What was prepared for the year takes effect here (§10.21), only the first time it is opened."""
     year = _year_to_change(db, admin, year_id, trail)
     years = calendar.of_school(db, admin.school_id)
     if active := next((y for y in years if y.status == PeriodStatus.ACTIVE), None):
@@ -127,8 +127,10 @@ def open_year(db: Session, admin: User, year_id: UUID, trail: Trail) -> Academic
     later = [y for y in years if y.start_date > year.start_date and y.status != PeriodStatus.PLANNED]
     if year.status == PeriodStatus.CLOSED and later:
         raise conflict("A later year has been opened, so this one stays closed.")
-    year.status = PeriodStatus.ACTIVE
+    first_time, year.status = year.status == PeriodStatus.PLANNED, PeriodStatus.ACTIVE
     people.end_before(db, year)
+    if first_time and not later:
+        placement.start(db, year)
     trail.success(db)
     return year
 
@@ -149,7 +151,8 @@ def close_year(db: Session, admin: User, year_id: UUID, trail: Trail) -> Academi
 
 def delete_year(db: Session, admin: User, year_id: UUID, trail: Trail) -> None:
     year = _year_to_change(db, admin, year_id, trail)
-    if calendar.has_records(db, year.id):
+    last = placement.previous_year(db, year) if year.status == PeriodStatus.PLANNED else None
+    if calendar.has_records(db, year.id) or (last and calendar.has_outcomes(db, last.id)):
         raise conflict("This year has records, so it cannot be deleted.")
     db.delete(year)
     trail.success(db)

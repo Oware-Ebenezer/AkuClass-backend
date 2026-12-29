@@ -25,7 +25,7 @@ from app.models import (
 )
 from app.repositories import calendar, people, users
 from app.schemas.people import EnrollmentCreate, StudentCreate, StudentUpdate
-from app.services import accounts, schools
+from app.services import access, accounts, schools
 
 _OF_USER = {"first_name", "other_names", "last_name", "email"}
 
@@ -39,11 +39,20 @@ class Found:
 
 
 def get(db: Session, admin: User, student_id: UUID) -> Found:
-    """§7.5: the division a student is in now reads every year. A division they left reads only its own years."""
+    """§7.5: the division a student is in now reads every year. A division they left reads only its own years.
+
+    A teacher reads the students of their classes, also their earlier years, and changes nothing (§7.6).
+    """
     student = db.get(Student, student_id)
     if student is None or student.school_id != admin.school_id:
         raise not_found("Student was not found.", outside_scope=student is not None)
     all_years = people.enrollments_of(db, student.id)
+    if admin.role == Role.TEACHER:
+        active = calendar.active(db, admin.school_id)
+        here = people.latest(db, [student.id], active).get(student.id) if active else None
+        if here is None or here.class_id not in access.own_class_ids(db, admin):
+            raise not_found("Student was not found.", outside_scope=True)
+        return Found(student, all_years, all_years[0], may_change=False)
     mine = managed_divisions(admin)
     may_change = all_years[0].school_class.division in mine
     readable = all_years if may_change else [e for e in all_years if e.school_class.division in mine]

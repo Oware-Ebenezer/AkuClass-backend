@@ -1,28 +1,50 @@
 from collections.abc import Collection
 from uuid import UUID
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, exists, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import ClassLevel, ClassSubject, PeriodStatus, RecordStatus, SchoolClass, Subject
+from app.models import ClassSubject, ClassTeacher, PeriodStatus, RecordStatus, SchoolClass, Subject, Teacher, User
 from app.models.calendar import AcademicYear
+from app.repositories.people import FULL_NAME
+from app.repositories.teaching import levels_of
 from app.schemas.classes import ClassFilter, SubjectFilter
 
 
-def _levels(divisions: Collection[str]) -> list[ClassLevel]:
-    return [level for level in ClassLevel if level.division in divisions]
-
-
-def classes(school_id: UUID, divisions: Collection[str], q: ClassFilter) -> Select[tuple[SchoolClass]]:
+def classes(
+    school_id: UUID,
+    divisions: Collection[str],
+    q: ClassFilter,
+    year: AcademicYear | None = None,
+    only: Collection[UUID] | None = None,
+) -> Select[tuple[SchoolClass]]:
+    """`year` is for finding a class by its class teacher. `only` limits a teacher to their own classes (§7.6)."""
     if q.division:
         divisions = {q.division} & set(divisions)
-    query = select(SchoolClass).where(SchoolClass.school_id == school_id, SchoolClass.level.in_(_levels(divisions)))
+    query = select(SchoolClass).where(SchoolClass.school_id == school_id, SchoolClass.level.in_(levels_of(divisions)))
+    if only is not None:
+        query = query.where(SchoolClass.id.in_(only))
     if q.search:
         columns = (SchoolClass.name, SchoolClass.level)
-        query = query.where(or_(*(c.icontains(q.search, autoescape=True) for c in columns)))
+        found = [c.icontains(q.search, autoescape=True) for c in columns]
+        if year:
+            found.append(
+                exists().where(
+                    ClassTeacher.class_id == SchoolClass.id,
+                    ClassTeacher.academic_year_id == year.id,
+                    Teacher.id == ClassTeacher.teacher_id,
+                    User.id == Teacher.user_id,
+                    FULL_NAME.icontains(q.search, autoescape=True),
+                )
+            )
+        query = query.where(or_(*found))
     if q.status:
         query = query.where(SchoolClass.status == q.status)
     return query.order_by(SchoolClass.level, func.lower(SchoolClass.name))
+
+
+def by_id(db: Session, class_ids: Collection[UUID]) -> dict[UUID, SchoolClass]:
+    return {c.id: c for c in db.scalars(select(SchoolClass).where(SchoolClass.id.in_(class_ids)))}
 
 
 def active_divisions(db: Session, school_id: UUID) -> set[str]:
@@ -53,7 +75,7 @@ def taking(db: Session, subject_id: UUID, year_id: UUID, divisions: Collection[s
     query = query.where(
         ClassSubject.subject_id == subject_id,
         ClassSubject.academic_year_id == year_id,
-        SchoolClass.level.in_(_levels(divisions)),
+        SchoolClass.level.in_(levels_of(divisions)),
     )
     return list(db.scalars(query.order_by(SchoolClass.level, func.lower(SchoolClass.name))))
 
@@ -65,7 +87,7 @@ def class_counts(
     query = query.where(
         ClassSubject.subject_id.in_(subject_ids),
         ClassSubject.academic_year_id == year_id,
-        SchoolClass.level.in_(_levels(divisions)),
+        SchoolClass.level.in_(levels_of(divisions)),
     )
     return dict(db.execute(query.group_by(ClassSubject.subject_id)).all())
 

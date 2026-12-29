@@ -9,7 +9,18 @@ from app.core.config import Settings
 from app.core.database import make_engine
 from app.core.errors import install_error_handlers
 from app.core.middleware import RequestReference, UnexpectedErrors
-from app.routes import auth, calendar, classes, health, platform, school_admins, schools, students, teachers
+from app.routes import (
+    auth,
+    calendar,
+    classes,
+    health,
+    platform,
+    preparation,
+    school_admins,
+    schools,
+    students,
+    teachers,
+)
 from app.schemas.common import ErrorResponse
 
 
@@ -53,7 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # Shows our own error envelope in the documentation instead of FastAPI's.
     api = APIRouter(prefix="/api/v1", responses={422: {"model": ErrorResponse}})
     api.include_router(health.router)
-    for module in (auth, schools, school_admins, platform, calendar, classes, students, teachers):
+    for module in (auth, schools, school_admins, platform, calendar, preparation, classes, students, teachers):
         api.include_router(module.router)
     app.include_router(api)
     return app

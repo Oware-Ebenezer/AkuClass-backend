@@ -1,8 +1,4 @@
-"""Teachers (contract §6.9, §9.4, §10.3).
-
-An admin of one division may not change a teacher who also teaches in the other (§7.5). Nobody teaches anywhere until
-assignments exist, so that rule comes with them (backlog B5).
-"""
+"""Teachers (contract §6.9, §7.5, §9.4, §10.3)."""
 
 from uuid import UUID
 
@@ -10,8 +6,9 @@ from sqlalchemy.orm import Session
 
 from app.core.audit import Trail
 from app.core.errors import refuse_duplicate
-from app.core.permissions import not_found
-from app.models import Role, Teacher, User, UserStatus
+from app.core.permissions import managed_divisions, not_found, out_of_scope, school_divisions
+from app.models import Division, Role, Teacher, User, UserStatus
+from app.repositories import calendar, teaching
 from app.schemas.people import TeacherCreate, TeacherUpdate
 from app.services import accounts, schools
 
@@ -23,9 +20,25 @@ def _unique_number(db: Session):
     return refuse_duplicate(db, "uq_teachers_staff_number", "staff_number", message)
 
 
+def _divisions(db: Session, admin: User, teacher: Teacher) -> set[Division]:
+    """Where the teacher teaches now."""
+    year = calendar.active(db, admin.school_id)
+    in_school = school_divisions(admin.school.school_type)
+    taught = teaching.classes_of(db, [teacher.id], year and year.id, in_school)[teacher.id]
+    return {t.school_class.division for t in taught}
+
+
+def may_read(db: Session, admin: User, teacher: Teacher) -> bool:
+    """Those who teach in a division the admin manages, and those who teach nowhere now."""
+    if teacher.school_id != admin.school_id:
+        return False
+    divisions = _divisions(db, admin, teacher)
+    return not divisions or bool(divisions & managed_divisions(admin))
+
+
 def get(db: Session, admin: User, teacher_id: UUID) -> Teacher:
     teacher = db.get(Teacher, teacher_id)
-    if teacher is None or teacher.school_id != admin.school_id:
+    if teacher is None or not may_read(db, admin, teacher):
         raise not_found("Teacher was not found.", outside_scope=teacher is not None)
     return teacher
 
@@ -34,6 +47,8 @@ def _to_change(db: Session, admin: User, teacher_id: UUID, trail: Trail) -> Teac
     schools.lock(db, admin.school_id, trail)
     teacher = get(db, admin, teacher_id)
     accounts.lock(db, teacher.user, teacher.id, trail)
+    if not _divisions(db, admin, teacher) <= managed_divisions(admin):
+        raise out_of_scope("This teacher also teaches in the other division, so an admin of both must do this.")
     return teacher
 
 

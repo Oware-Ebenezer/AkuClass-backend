@@ -9,10 +9,18 @@ from app.core.csv_file import csv_response
 from app.core.idempotency import Once
 from app.core.permissions import managed_divisions
 from app.models import Subject, User
-from app.repositories import calendar
+from app.repositories import calendar, teaching
 from app.repositories import classes as repository
 from app.repositories.paging import one_page
-from app.schemas.classes import SubjectCreate, SubjectDetail, SubjectFilter, SubjectItem, SubjectQuery, SubjectUpdate
+from app.schemas.classes import (
+    SubjectCreate,
+    SubjectDetail,
+    SubjectFilter,
+    SubjectItem,
+    SubjectQuery,
+    SubjectUpdate,
+    TeacherRef,
+)
 from app.schemas.common import DataResponse, Named, PageResponse
 from app.services import subjects
 
@@ -60,9 +68,15 @@ def show(db: Session, admin: User, subject_id: UUID) -> DataResponse[SubjectDeta
     year = calendar.active(db, admin.school_id)
     taking = repository.taking(db, subject.id, year.id, managed_divisions(admin)) if year else []
     item = _items(db, admin, [subject])[0]
-    # Its teachers come with backlog item B5.
+    teachers = teaching.teachers_of_subject(db, subject.id, year.id, managed_divisions(admin)) if year else []
     return DataResponse(
-        data=SubjectDetail(**item.model_dump(), classes=[Named.model_validate(c) for c in taking], teachers=[])
+        data=SubjectDetail(
+            **item.model_dump(),
+            classes=[Named.model_validate(c) for c in taking],
+            teachers=[
+                TeacherRef(id=t.id, display_name=t.user.display_name, staff_number=t.staff_number) for t in teachers
+            ],
+        )
     )
 
 

@@ -1,3 +1,4 @@
+from collections.abc import Collection
 from datetime import datetime
 from uuid import UUID
 
@@ -30,6 +31,12 @@ def end(db: Session, now: datetime, *, user_id: UUID, only: UUID | None = None, 
     if keep:
         query = query.where(RefreshSession.session_id != keep)
     db.execute(query.values(revoked_at=now))
+
+
+def end_all(db: Session, now: datetime, user_ids: Collection[UUID]) -> None:
+    """Ends every session of these users. Expects them to be locked (see users.lock_all)."""
+    query = update(RefreshSession).where(RefreshSession.user_id.in_(user_ids), RefreshSession.revoked_at.is_(None))
+    db.execute(query.values(revoked_at=now), execution_options={"synchronize_session": False})
 
 
 def end_school(db: Session, now: datetime, school_id: UUID) -> None:

@@ -77,6 +77,7 @@ def _allow(*roles: Role):
 
 SuperAdmin = Annotated[User, _allow(Role.SUPER_ADMIN)]
 SchoolAdmin = Annotated[User, _allow(Role.SCHOOL_ADMIN)]
+OnlyTeacher = Annotated[User, _allow(Role.TEACHER)]
 SchoolStaff = Annotated[User, _allow(Role.SCHOOL_ADMIN, Role.TEACHER)]
 
 
@@ -92,9 +93,9 @@ def managed_divisions(admin: User) -> frozenset[Division]:
     return divisions if admin.administrative_scope == Scope.BOTH else divisions & {admin.administrative_scope.value}
 
 
-def out_of_scope() -> ApiError:
+def out_of_scope(message: str = "This belongs to a part of the school you do not manage.") -> ApiError:
     """For a record the user may see but not change (§7.5)."""
-    return ApiError(403, "OUT_OF_SCOPE", "This belongs to a part of the school you do not manage.")
+    return ApiError(403, "OUT_OF_SCOPE", message)
 
 
 def not_found(message: str, *, outside_scope: bool = False) -> ApiError:

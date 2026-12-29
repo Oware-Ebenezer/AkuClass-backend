@@ -95,9 +95,15 @@ class Enrollment(Timestamps, Base):
     status: Mapped[EnrollmentStatus] = mapped_column(
         choice(EnrollmentStatus, "status"), default=EnrollmentStatus.ACTIVE
     )
+    # Decided while the next year is prepared. Shown to others only once it took effect: `final_outcome`.
     outcome: Mapped[Outcome | None] = mapped_column(choice(Outcome, "outcome"))
     next_class_id: Mapped[UUID | None] = mapped_column(ForeignKey("classes.id"))
 
     student: Mapped[Student] = relationship()
     school_class: Mapped[SchoolClass] = relationship(foreign_keys=[class_id], lazy="joined", innerjoin=True)
     year: Mapped[AcademicYear] = relationship(lazy="joined", innerjoin=True)
+
+    @property
+    def final_outcome(self) -> Outcome | None:
+        """An enrollment ends when the next year opens, and its outcome takes effect then (§9.8)."""
+        return self.outcome if self.status == EnrollmentStatus.ENDED else None

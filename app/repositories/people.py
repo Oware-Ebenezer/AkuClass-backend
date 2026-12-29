@@ -1,9 +1,9 @@
 from collections.abc import Collection
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, Subquery, and_, case, exists, false, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, Subquery, and_, case, exists, false, func, not_, or_, select, update
 from sqlalchemy.dialects.postgresql import distinct_on
-from sqlalchemy.orm import Session, contains_eager
+from sqlalchemy.orm import Session, aliased, contains_eager
 
 from app.models import (
     AcademicYear,
@@ -12,15 +12,18 @@ from app.models import (
     EnrollmentStatus,
     PeriodStatus,
     SchoolClass,
+    Scope,
     Student,
+    Subject,
     Teacher,
     Term,
     User,
     UserStatus,
 )
+from app.repositories.teaching import teaches_in, teaches_subject
 from app.schemas.people import RosterQuery, StudentFilter, TeacherFilter
 
-_NAME = func.concat_ws(" ", User.first_name, User.other_names, User.last_name)
+FULL_NAME = func.concat_ws(" ", User.first_name, User.other_names, User.last_name)
 _BY_NAME = (func.lower(User.last_name), func.lower(User.first_name))
 
 
@@ -50,7 +53,7 @@ def _in(year: AcademicYear) -> list[ColumnElement[bool]]:
 def _latest_of_each(*conditions: ColumnElement[bool]) -> Subquery:
     """One row for each student: their latest enrollment among those that fit."""
     query = (
-        select(Enrollment.student_id, Enrollment.class_id, SchoolClass.level)
+        select(Enrollment.id, Enrollment.student_id, Enrollment.class_id, SchoolClass.level)
         .join(SchoolClass, SchoolClass.id == Enrollment.class_id)
         .join(AcademicYear, AcademicYear.id == Enrollment.academic_year_id)
     )
@@ -88,6 +91,38 @@ def class_sizes(db: Session, class_ids: Collection[UUID], year: AcademicYear | N
     here = _latest_of_each(*_in(year))
     query = select(here.c.class_id, func.count()).where(here.c.class_id.in_(class_ids)).group_by(here.c.class_id)
     return dict(db.execute(query).all())
+
+
+def enrolled(db: Session, year: AcademicYear, class_id: UUID | None = None) -> list[Enrollment]:
+    """The class each student had in the year, or those of one class. By name, with the student."""
+    here = _latest_of_each(*_in(year))
+    query = (
+        select(Enrollment)
+        .join(here, here.c.id == Enrollment.id)
+        .join(Student, Student.id == Enrollment.student_id)
+        .join(User, User.id == Student.user_id)
+        .options(contains_eager(Enrollment.student).contains_eager(Student.user))
+    )
+    if class_id:
+        query = query.where(Enrollment.class_id == class_id)
+    return list(db.scalars(query.order_by(*_BY_NAME, Enrollment.id)))
+
+
+def decided_counts(db: Session, class_ids: Collection[UUID], last: AcademicYear, year: AcademicYear) -> dict[UUID, int]:
+    """How many of last year's students have an outcome, or were given a class in the new year without one."""
+    here, new = _latest_of_each(*_in(last)), aliased(Enrollment)
+    placed = exists().where(new.student_id == here.c.student_id, new.academic_year_id == year.id)
+    query = select(here.c.class_id, func.count()).join(Enrollment, Enrollment.id == here.c.id)
+    query = query.where(here.c.class_id.in_(class_ids), or_(Enrollment.outcome.is_not(None), placed))
+    return dict(db.execute(query.group_by(here.c.class_id)).all())
+
+
+def is_next_class(db: Session, class_id: UUID) -> bool:
+    """Whether a student will move into the class when the next year opens."""
+    query = select(Enrollment.id).where(
+        Enrollment.next_class_id == class_id, Enrollment.status == EnrollmentStatus.ACTIVE
+    )
+    return db.scalar(query.limit(1)) is not None
 
 
 def has_current_students(db: Session, class_id: UUID) -> bool:
@@ -179,7 +214,7 @@ def students(
     if q.status:
         query = query.where(User.status == q.status)
     if q.search:
-        query = query.where(_matches(q.search, _NAME, Student.admission_number))
+        query = query.where(_matches(q.search, FULL_NAME, Student.admission_number))
     return query.order_by(*_BY_NAME, Student.id)
 
 
@@ -210,21 +245,41 @@ def roster(school_class: SchoolClass, year: AcademicYear, q: RosterQuery) -> Sel
     if q.gender:
         query = query.where(Student.gender == q.gender)
     if q.search:
-        query = query.where(_matches(q.search, _NAME, Student.admission_number))
+        query = query.where(_matches(q.search, FULL_NAME, Student.admission_number))
     return query.order_by(*_BY_NAME, Student.id)
 
 
 # ---------- teachers ----------
 
 
-def teachers(school_id: UUID, q: TeacherFilter) -> Select[tuple[Teacher]]:
-    """Nobody teaches a class or subject until assignments exist (backlog B5), so those filters find nobody."""
+def teachers(
+    school_id: UUID,
+    in_school: Collection[str],
+    managed: Collection[str],
+    q: TeacherFilter,
+    active: AcademicYear | None,
+    year: AcademicYear | None,
+) -> Select[tuple[Teacher]]:
+    """§7.5: those who teach in a managed division now, and those who teach nowhere.
+
+    What they are searched and filtered by is what they teach in `year`.
+    """
     query = select(Teacher).join(User, User.id == Teacher.user_id).options(contains_eager(Teacher.user))
     query = query.where(Teacher.school_id == school_id)
-    if q.level or q.subject_id:
-        query = query.where(false())
+    if active and set(managed) != set(in_school):
+        query = query.where(or_(teaches_in(active.id, managed), not_(teaches_in(active.id, in_school))))
+    year_id = year.id if year else None
+    if q.level:
+        for division in in_school:
+            here = teaches_in(year_id, [division])
+            query = query.where(here if q.level in (Scope.BOTH, division) else not_(here))
+        if q.level == Scope.BOTH and len(in_school) < 2 or q.level != Scope.BOTH and q.level not in in_school:
+            query = query.where(false())
+    if q.subject_id:
+        query = query.where(teaches_subject(year_id, managed, Subject.id == q.subject_id))
     if q.status:
         query = query.where(User.status == q.status)
     if q.search:
-        query = query.where(_matches(q.search, _NAME, Teacher.staff_number))
+        subject = teaches_subject(year_id, managed, Subject.name.icontains(q.search, autoescape=True))
+        query = query.where(or_(_matches(q.search, FULL_NAME, Teacher.staff_number), subject))
     return query.order_by(*_BY_NAME, Teacher.id)

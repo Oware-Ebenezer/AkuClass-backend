@@ -125,3 +125,29 @@ class ClassSubjectData(BaseModel):
     subject: Named
     teacher: TeacherRef | None
     teacher_assignment_id: UUID | None
+
+
+class ClassTeacherUpdate(BaseModel):
+    teacher_id: UUID
+    academic_year_id: UUID
+
+
+class SubjectTeacherUpdate(BaseModel):
+    teacher_id: UUID | None  # null leaves the subject without a teacher
+
+
+class MyClassRef(Named):
+    division: Division
+    student_count: int
+
+
+class MySubject(BaseModel):
+    class_subject_id: UUID
+    teacher_assignment_id: UUID
+    subject: Named
+
+
+class MyClass(BaseModel):
+    school_class: MyClassRef = Field(serialization_alias="class")
+    is_class_teacher: bool
+    subjects: list[MySubject]

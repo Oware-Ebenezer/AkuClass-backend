@@ -3,7 +3,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import AcademicYear, ClassSubject, Enrollment, PeriodStatus, Term
+from app.models import AcademicYear, ClassSubject, ClassTeacher, Enrollment, PeriodStatus, TeachingConfirmation, Term
 
 
 def of_school(db: Session, school_id: UUID, status: PeriodStatus | None = None) -> list[AcademicYear]:
@@ -27,7 +27,13 @@ def term(db: Session, term_id: UUID) -> Term | None:
     return db.get(Term, term_id)
 
 
+def has_outcomes(db: Session, year_id: UUID) -> bool:
+    """Whether it was decided for a student of this year where they go next."""
+    query = select(Enrollment.id).where(Enrollment.academic_year_id == year_id, Enrollment.outcome.is_not(None))
+    return db.scalar(query.limit(1)) is not None
+
+
 def has_records(db: Session, year_id: UUID) -> bool:
-    """§9.5. Class teachers, preparations, registers and results are added here with their modules."""
-    kinds = (ClassSubject, Enrollment)
+    """§9.5. Registers and results are added here with their modules."""
+    kinds = (ClassSubject, ClassTeacher, Enrollment, TeachingConfirmation)
     return any(db.scalar(select(k.id).where(k.academic_year_id == year_id).limit(1)) is not None for k in kinds)
